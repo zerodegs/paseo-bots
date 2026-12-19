@@ -114,7 +114,7 @@ interface ComposerProps {
   onRefreshProviders?(): Promise<PickerRefreshResult | void>;
   onSaveProfile?(profile: PickerAgentProfile): Promise<void>;
   onDeleteProfile?(profileId: string): Promise<void>;
-  onSetOption?(key: string, value: unknown): Promise<void>;
+  onSetOptions?(options: Record<string, unknown>): Promise<void>;
   /** Unsent per-draft overrides when `agentId === null`. */
   draftOverride?: ChatControlOverride;
   onDraftOverride?(patch: ChatControlOverride): void;
@@ -177,7 +177,7 @@ function ChatComposer({
   onRefreshProviders,
   onSaveProfile,
   onDeleteProfile,
-  onSetOption,
+  onSetOptions,
   draftOverride,
   onDraftOverride,
   onConfigureChat,
@@ -683,41 +683,33 @@ function ChatComposer({
     [bot, agent, providerEntry, draftOverride, activeStagedSwitch, providerControls, host.isLocal, t],
   );
 
-  const applyOptionChange = async (key: string, value: unknown) => {
+  const applyControlPatch = async (patch: ChatConfigPatch, optionsPatch?: Record<string, unknown>) => {
     if (!controls.canEdit || configuring) return;
+    const hasOptions = Boolean(optionsPatch && Object.keys(optionsPatch).length > 0);
     if (agentId === null) {
-      onDraftOverride?.({ options: { ...(draftOverride?.options ?? {}), [key]: value } });
+      onDraftOverride?.({
+        ...draftOverrideFromPatch(patch, controls.models),
+        ...(hasOptions ? { options: { ...(draftOverride?.options ?? {}), ...optionsPatch } } : {}),
+      });
       return;
     }
     if (activeStagedSwitch && onStageSwitch) {
-      onStageSwitch({ ...activeStagedSwitch, options: { ...(activeStagedSwitch.options ?? {}), [key]: value } });
+      onStageSwitch({
+        ...stagedSwitchFromPatch(activeStagedSwitch, patch, controls.models),
+        ...(hasOptions ? { options: { ...(activeStagedSwitch.options ?? {}), ...optionsPatch } } : {}),
+      });
       return;
     }
-    if (!onSetOption) return;
+    const hasConfigPatch = Object.keys(patch).length > 0;
+    if ((!hasConfigPatch || !onConfigureChat) && (!hasOptions || !onSetOptions)) return;
     setConfiguring(true);
     try {
-      await onSetOption(key, value);
-    } catch (error) {
-      toast.error(t("composer.controls.updateError", { error: errorText(error) }));
-    } finally {
-      if (mounted.current) setConfiguring(false);
-    }
-  };
-
-  const applyControlPatch = async (patch: ChatConfigPatch) => {
-    if (!controls.canEdit || configuring) return;
-    if (agentId === null) {
-      onDraftOverride?.(draftOverrideFromPatch(patch, controls.models));
-      return;
-    }
-    if (activeStagedSwitch && onStageSwitch) {
-      onStageSwitch(stagedSwitchFromPatch(activeStagedSwitch, patch, controls.models));
-      return;
-    }
-    if (!onConfigureChat) return;
-    setConfiguring(true);
-    try {
-      await onConfigureChat(patch);
+      if (hasConfigPatch && onConfigureChat) {
+        await onConfigureChat(patch);
+      }
+      if (hasOptions && onSetOptions) {
+        await onSetOptions(optionsPatch!);
+      }
     } catch (error) {
       toast.error(t("composer.controls.updateError", { error: errorText(error) }));
     } finally {
@@ -924,7 +916,7 @@ function ChatComposer({
                     canSwitchProvider={canSwitchProvider}
                     onRefreshProviders={onRefreshProviders}
                     onOpenProfileEditor={onSaveProfile ? (profile) => setEditingProfile(profile) : undefined}
-                    onSetOption={(key, value) => void applyOptionChange(key, value)}
+                    onSetOptions={(options) => void applyControlPatch({}, options)}
                     showAgentControls={showControls}
                     stepsLevel={stepsLevel}
                     onStepsLevelChange={onStepsLevelChange}
@@ -932,7 +924,7 @@ function ChatComposer({
                     openModelRef={openModelRef}
                     onDraftOverride={onDraftOverride}
                     onStageSwitch={agentId !== null ? onStageSwitch : undefined}
-                    onPatch={(patch) => void applyControlPatch(patch)}
+                    onPatch={(patch, optionsPatch) => void applyControlPatch(patch, optionsPatch)}
                   />
                 ) : null}
               </View>
@@ -982,6 +974,7 @@ function ChatComposer({
       ) : null}
       {editingProfile !== undefined && onSaveProfile ? (
         <ProfileEditorModal
+          key={editingProfile?.id ?? "new"}
           colors={colors}
           profile={editingProfile}
           providers={providers ?? (providerEntry ? [providerEntry] : [])}
